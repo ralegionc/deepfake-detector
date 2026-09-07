@@ -1,0 +1,51 @@
+{
+  "config": {
+    "backend": "forensic",
+    "patch_size": 128,
+    "calibrator": "auto",
+    "conformal": "mondrian",
+    "alpha": 0.1,
+    "C": 1.0,
+    "class_weight": "balanced",
+    "max_iter": 2000,
+    "seed": 0
+  },
+  "metrics": {
+    "calibration_before": {
+      "ece": 0.4829681114221494,
+      "ece_lo": 0.36740965145695964,
+      "ece_hi": 0.6019599751899615,
+      "ece_adaptive": 0.4722195613230036,
+      "ece_confidence": 0.4825510141467946,
+      "mce": 0.4998646476372255,
+      "brier": 0.4774317356359631,
+      "brier_lo": 0.36309709364132153,
+      "brier_hi": 0.5922907994963263,
+      "reliability": 0.23856741163696715,
+      "resolution": 0.01046849087893864,
+      "uncertainty": 0.25,
+      "nll": 3.0183201658636936,
+      "mean_pred": 0.9704743159004369,
+      "base_rate": 0.5,
+      "n": 72
+    },
+    "calibration_after": {
+      "ece": 0.10086113623904193,
+      "ece_lo": 0.035495398319068255,
+      "ece_hi": 0.21968830638324913,
+      "ece_adaptive": 0.17853176917406446,
+      "ece_confidence": 0.08841959324203677,
+      "mce": 0.09572080997046117,
+      "brier": 0.2541550879182135,
+      "brier_lo": 0.23592680173700842,
+      "brier_hi": 0.27342401200574973,
+      "reliability": 0.01291441770635851,
+      "resolution": 0.007416544834307991,
+      "uncertainty": 0.25,
+      "nll": 0.7015571358996228,
+      "mean_pred": 0.5755448602796083,
+      "base_rate": 0.5,
+      "n": 72
+    }
+  }
+}

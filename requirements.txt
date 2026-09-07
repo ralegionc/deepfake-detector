@@ -1,0 +1,15 @@
+# Core (required) -- the forensic backend runs on these alone, CPU-only.
+numpy>=1.24
+scipy>=1.10
+scikit-learn>=1.3
+scikit-image>=0.22
+pillow>=10.0
+matplotlib>=3.7
+
+# Optional: deep backbone features (`--backend resnet|clip`).
+# Install separately; not needed for the forensic backend.
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+#   pip install open_clip_torch      # only for --backend clip
+
+# Optional: pulling public deepfake datasets
+#   pip install datasets huggingface_hub
