@@ -230,6 +230,34 @@ class DeepfakeDetector:
             )
         return self
 
+    def recalibrate(
+        self,
+        X_cal: np.ndarray,
+        y_cal: np.ndarray,
+        X_conf: np.ndarray,
+        y_conf: np.ndarray,
+    ) -> "DeepfakeDetector":
+        """Refit only the calibrator and the conformal quantiles; keep the classifier.
+
+        This is the cheap response to a known deployment shift (a platform
+        that re-compresses everything, say): label a few hundred images that
+        went through the same pipeline and recalibrate, without retraining.
+        It restores *validity* when the shift is stationary, but it cannot
+        restore *discrimination*: if the features stopped separating the
+        classes, the recalibrated model says so honestly with wider sets.
+        """
+        if self.clf is None:
+            raise RuntimeError("detector is not fitted")
+        cfg = self.config
+        y_cal = np.asarray(y_cal).astype(int)
+        y_conf = np.asarray(y_conf).astype(int)
+        p_cal_raw = self._raw_proba(X_cal)
+        self.calibrator = build_calibrator(cfg.calibrator).fit(p_cal_raw, y_cal)
+        self.conformal = build_conformal(cfg.conformal, cfg.alpha).fit(
+            self.predict_proba(X_conf), y_conf
+        )
+        return self
+
     # -- prediction --------------------------------------------------------- #
     def _raw_proba(self, X: np.ndarray) -> np.ndarray:
         if self.clf is None or self.scaler is None:

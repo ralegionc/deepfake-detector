@@ -6,11 +6,11 @@ is evaluated on whether that self-assessment is actually true.
 Most detectors return a label, or a softmax score that looks like a probability
 and is not one. This one returns three things:
 
-1. a **calibrated probability** — when it says 80%, roughly 80% of those images
+1. a **calibrated probability**: when it says 80%, roughly 80% of those images
    really are synthetic;
-2. a **conformal prediction set** at a chosen error rate — which can be
+2. a **conformal prediction set** at a chosen error rate, which can be
    `{fake}`, `{real}`, `{real, fake}` ("I cannot separate these at this error
-   rate"), or `∅` ("this looks like nothing in my calibration data");
+   rate"), or `∅` ("this is atypical for both classes");
 3. the **features driving the decision**, so the call is auditable.
 
 ```
@@ -37,13 +37,10 @@ SYNTHETIC  (calibrated P(fake) = 58.4%)
 pip install -r requirements.txt
 pip install -e .
 
-dfdetect demo            # full pipeline + evaluation on the bundled corpus
+dfdetect demo            # smoke test: full pipeline on the bundled simulated corpus
 dfdetect backends        # which feature backends this environment supports
-pytest tests/ -q         # 60 tests, mostly checking the uncertainty math
+pytest tests/ -q         # 73 tests, mostly checking the uncertainty math
 ```
-
-`dfdetect demo` runs in a couple of minutes on CPU and writes plots and a JSON
-report to `reports/`.
 
 To train on your own data:
 
@@ -52,125 +49,217 @@ dfdetect train --real-dir data/real --fake-dir data/fake --out artifacts/model.p
 dfdetect predict --model artifacts/model.pkl image1.jpg image2.png
 ```
 
-`scripts/download_data.py --list` points at public real/fake corpora.
+To reproduce the benchmark below (about 1.5 hours on a laptop CPU, most of it
+feature extraction, which is cached):
+
+```bash
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+pip install open_clip_torch
+kaggle datasets download cartografia/unbiased-tiny-genimage -p data/utg_zip
+python scripts/prepare_genimage.py --zip data/utg_zip/unbiased-tiny-genimage.zip \
+    --out data/genimage_tiny --per-generator 800
+python scripts/benchmark_genimage.py --data data/genimage_tiny --out reports/genimage
+```
 
 ---
 
-## What the demo actually shows
+## Benchmark: Unbiased Tiny GenImage
 
-The bundled corpus is real camera patches (the photographs shipped with
-`scikit-image` — a DSLR, a telescope, a fundus camera, a microscope) paired with
-**simulated** generator artifacts: up-convolution, high-frequency suppression,
-correlated channel-coupled grain. Both classes then get identical randomised
-JPEG and brightness jitter, so the classifier cannot solve the task by detecting
-the compression.
+### Data and protocol
 
-> **These numbers validate the pipeline, not the model.** A detector trained on
-> simulated artifacts tells you the feature extractor, calibrator and conformal
-> layer are wired up correctly. It does not tell you how this performs on
-> StyleGAN3 or Midjourney. Point `dfdetect train` at a real corpus for that.
+[Unbiased Tiny GenImage](https://www.kaggle.com/datasets/cartografia/unbiased-tiny-genimage)
+is a subset of GenImage (Zhu et al., NeurIPS 2023) with images from seven
+generators (ADM, BigGAN, GLIDE, Midjourney, Stable Diffusion 1.5, VQDM, Wukong)
+and real ImageNet validation photos. Every file, real or fake, is a JPEG at
+quality ~96, which removes the best-known shortcut in the original release
+(real photos were JPEG, fakes were PNG).
 
-Evaluation is **leave-one-source-out**: every fold tests on a photograph the
-model has never seen. A random split over patches of the same photo would put
-crops of one image in both train and test, and the resulting accuracy would be
-memorised sensor noise.
+I used 800 fakes per generator and 800 real photos per generator (11,200 images,
+balanced). The real pool is shared in the source data, so
+`scripts/prepare_genimage.py` deals it into one disjoint slice per generator.
+That makes `real/<generator>/` and `fake/<generator>/` one group, so the
+existing `leave_one_group_out` protocol can hold out a generator together with
+real photos the model has never seen.
 
-### Headline results (8 folds, forensic backend)
+Two feature backends, both followed by the same logistic-regression head,
+calibrator (`auto`) and Mondrian conformal layer:
 
-| | |
-|---|---|
-| AUROC | 0.871 ± 0.153 |
-| Accuracy | 0.802 ± 0.187 |
-| ECE, uncalibrated → calibrated | 0.230 → 0.135 |
-| Brier | 0.150 |
-| Conformal coverage @ target 0.90 | 0.897 marginal (0.872 real / 0.921 fake) |
-| Abstention rate @ 0.90 | 40% |
-| Accuracy on the 60% it decides | 0.862 |
+- **forensic**: the 76 hand-crafted features, no pretrained weights;
+- **clip**: frozen OpenAI CLIP ViT-B/32 image embeddings (512-d), the linear
+  probe of Ojha et al. 2023.
 
-### Three findings worth the space
+Three protocols:
 
-**1. The raw classifier is badly over-confident, and calibration is not
-optional.** Uncalibrated, the model assigns P(fake) ≈ 1.0 to a bin where only
-77% are actually fake, and P(fake) ≈ 0.8 to a bin that is 12% fake — the
-reliability curve is not merely off, it is locally *inverted*. Post-hoc
-calibration cuts ECE roughly in half.
+- **in-distribution**: one random split, train / calibrate / conformal / test =
+  50 / 15 / 15 / 20 %, all generators on both sides (test n = 2,240);
+- **leave-one-generator-out (LOGO)**: seven folds, each testing on a generator
+  absent from training, calibration and conformal data (n = 1,600 per fold);
+- **robustness**: the in-distribution model scored on post-processed copies of
+  the held-out images.
 
-![reliability](reports/reliability.png)
+### A shortcut the dataset still contains
 
-**2. Which calibrator wins is data-dependent, so the code picks empirically.**
-On this corpus:
+Before the results, the finding that changes how to read them. Every generator
+emits a fixed power-of-two square (128, 256, 512 or 1024 px), while the ImageNet
+photos are around 500 px with varied aspect ratios. A depth-6 decision tree that
+sees **only width and height** scores **AUROC 1.000**, in-distribution *and* on
+every leave-one-generator-out fold. Neither backend is given the image size, but
+both can see its consequences: the forensic features analyse a 128 px centre
+crop at native resolution, so a crop of a 1024 px Midjourney image is a much
+smoother patch than a crop of a 500 px photo, and CLIP's resize to 224 px leaves
+different resampling traces for an upscaled 128 px BigGAN image than for a
+downscaled photo.
 
-| calibrator | ECE | adaptive ECE | Brier | NLL |
+So every model is reported twice: on the files as distributed ("native"), and
+after a **resolution control** that resizes every image, real and fake, to a
+256 px short side, centre-crops 256 x 256 and re-saves as JPEG q95. The control
+is the number to quote.
+
+### Headline results
+
+| | forensic, native | forensic, controlled | CLIP, native | CLIP, controlled |
 |---|---|---|---|---|
-| uncalibrated | 0.218 | 0.205 | 0.211 | 1.106 |
-| temperature | 0.128 | 0.128 | 0.171 | 0.519 |
-| Platt | 0.114 | 0.100 | 0.159 | 0.489 |
-| **isotonic** | **0.037** | **0.032** | **0.145** | **0.457** |
+| AUROC, in-distribution | 0.958 | 0.828 | 0.987 | 0.960 |
+| AUROC, LOGO (mean of 7 folds) | 0.925 | **0.718** | 0.964 | **0.877** |
+| AUROC, LOGO worst fold | 0.904 | 0.506 (SD 1.5) | 0.923 | 0.745 (ADM) |
+| ECE, LOGO pooled, after calibration | 0.012 | 0.112 | 0.029 | 0.031 |
+| Coverage at target 0.90, LOGO mean | 0.902 | 0.960 | 0.900 | 0.895 |
+| Coverage at target 0.90, LOGO worst fold | 0.869 | 0.946 | 0.751 | 0.784 |
+| Mean set size, LOGO | 1.10 | 1.74 | 1.02 | 1.29 |
 
-Temperature scaling is the usual default and it is beaten here by a factor of
-three. The reason is visible in the plot: the miscalibration is not sigmoidal,
-and a single monotone parameter fitted by NLL cannot repair a shape it cannot
-represent. `--calibrator auto` (the default) selects by held-out ECE using
-repeated splits *inside* the calibration set, and includes `identity` so that
-"leave it alone" can win.
+![LOGO, native](reports/genimage/logo.png)
+![LOGO, resolution-controlled](reports/genimage/logo_normalized_256.png)
 
-**3. The conformal guarantee holds under exchangeability and visibly degrades
-under domain shift — and the abstention mechanism is what absorbs the
-difference.** Per fold, at target coverage 0.90:
+Per generator, LOGO (AUROC, and coverage at target 0.90):
 
-| held-out source | AUROC | accuracy | abstain | coverage | accuracy when it decides |
+| held-out generator | forensic native | forensic controlled | CLIP native | CLIP controlled |
+|---|---|---|---|---|
+| ADM | 0.956 / 0.951 | 0.625 / 0.951 | 0.937 / 0.858 | 0.745 / 0.784 |
+| BigGAN | 0.904 / 0.877 | 0.995 / 0.953 | 1.000 / 0.974 | 0.988 / 0.958 |
+| Midjourney | 0.918 / 0.896 | 0.657 / 0.963 | 0.969 / 0.909 | 0.933 / 0.951 |
+| VQDM | 0.924 / 0.914 | 0.752 / 0.989 | 0.986 / 0.960 | 0.857 / 0.845 |
+| GLIDE | 0.937 / 0.899 | 0.914 / 0.946 | 0.995 / 0.956 | 0.973 / 0.963 |
+| Stable Diffusion 1.5 | 0.917 / 0.912 | 0.506 / 0.961 | 0.923 / 0.891 | 0.789 / 0.892 |
+| Wukong | 0.916 / 0.869 | 0.577 / 0.955 | 0.938 / 0.751 | 0.852 / 0.871 |
+
+### What the numbers say
+
+**1. Most of the forensic backend's cross-generator score was resolution.**
+Native, it looks like a solid detector (0.925 LOGO). Controlled, it is near
+chance on Stable Diffusion 1.5 (0.506) and Wukong (0.577), the two generators
+whose native 512 px size is closest to the real photos (short side 450 to 500 px for 90% of them), so the 256 px normalisation
+resamples both classes by nearly the same factor (about 0.5). Those
+two folds are the cleanest test in the table, and the hand-crafted features fail
+it. BigGAN stays at 0.995 under the control, but that is almost certainly the
+control's own 2x upscale of 128 px images rather than a BigGAN artefact, so do
+not read it as a success.
+
+**2. CLIP is the better backbone, and it degrades rather than collapses.** It
+leads on every protocol, keeps 0.79 to 0.85 on SD 1.5 and Wukong after the
+control, and its in-distribution AUROC barely moves (0.987 to 0.960). The
+README's earlier claim that CLIP is the better starting point holds on real
+data. Its weakest unseen generator under the control is ADM (0.745).
+
+**3. Calibration works when the classifier still has signal, including on
+unseen generators.** Pooled over LOGO folds, ECE drops from 0.080 to 0.012
+(forensic) and from 0.121 to 0.029 (CLIP). Raw CLIP probabilities are strongly
+*under*-confident at the low end (a predicted P(fake) of 0.1 is fake about 70%
+of the time), and a one-parameter temperature fix is enough to repair it.
+`auto` picked isotonic for forensic and temperature for CLIP. The exception is
+the controlled forensic model, where ECE stays at 0.112 after calibration: a
+calibrator fitted on generators the classifier can tell apart cannot know that
+the held-out generator looks real to it.
+
+![reliability, LOGO](reports/genimage/reliability_logo.png)
+
+**4. The conformal guarantee holds on average and fails per generator, which is
+exactly what it promises and no more.** In-distribution, coverage at 0.90 is
+0.926 (forensic) and 0.900 (CLIP), and averaged over 20 repeated splits the
+coverage curves sit on or above the diagonal for both random and
+generator-wise splits:
+
+![coverage](reports/genimage/conformal_coverage.png)
+
+Per held-out generator it breaks. Native CLIP on Wukong covers 0.751 against a
+0.90 target, and only 0.613 of Wukong fakes are covered: the model is
+confidently wrong about a generator it has not seen, and the conformal layer,
+calibrated on other generators, does not notice. Under the control, CLIP on ADM
+covers 0.784 (fakes 0.672). The controlled forensic model is the opposite case:
+it covers 0.95 to 0.99 on every fold, but with a mean set size of 1.74, i.e. it
+answers "could be either" for most images. That is the honest response from a
+model with no signal, and it is the uncertainty layer working as designed.
+
+**5. Empty sets are not an out-of-distribution alarm here.** With a strong
+classifier, Mondrian conformal can certify alpha = 0.10 while emitting empty
+sets: native CLIP returns `∅` for 7.3% of in-distribution test images, and for
+14.9% of the unseen Wukong fold. On this data `∅` mostly means "low-confidence
+image of a familiar kind", not "new generator". Treat it as an abstention.
+
+### Robustness to post-processing
+
+The in-distribution models (native protocol, fitted on clean images) are scored
+on the 2,240 test images after each operation. "Recalibrated" refits only the
+calibrator and the conformal quantiles on the calibration images after the same
+operation (`DeepfakeDetector.recalibrate`); the classifier is unchanged.
+
+| condition | forensic AUROC | CLIP AUROC | forensic coverage: clean cal / recal | CLIP coverage: clean cal / recal | set size after recal (forensic / CLIP) |
 |---|---|---|---|---|---|
-| astronaut | 0.841 | 0.812 | 0.525 | 0.925 | 0.842 |
-| cat | 1.000 | 1.000 | 0.472 | 0.972 | 0.947 |
-| chelsea | 0.960 | 0.917 | 0.333 | 0.972 | 0.958 |
-| coffee | 0.918 | 0.838 | 0.000 | **0.775** | 0.827 |
-| rocket | 0.946 | 0.912 | 0.537 | 0.988 | 0.973 |
-| retina | 0.531 | 0.528 | 0.264 | **0.667** | 0.547 |
-| hubble | 0.800 | **0.500** | 0.700 | 1.000 | **1.000** |
-| immunohistochemistry | 0.975 | 0.912 | 0.375 | 0.875 | 0.800 |
+| clean | 0.958 | 0.987 | 0.926 | 0.900 | 1.04 / 0.93 |
+| JPEG q90 | 0.929 | 0.970 | 0.876 / 0.898 | 0.791 / 0.908 | 1.09 / 1.00 |
+| JPEG q75 | 0.937 | 0.976 | 0.864 / 0.896 | 0.862 / 0.892 | 1.05 / 0.95 |
+| JPEG q50 | 0.952 | 0.972 | 0.846 / 0.899 | 0.853 / 0.914 | 1.02 / 1.00 |
+| downscale 0.5x | **0.785** | 0.942 | 0.726 / 0.900 | 0.808 / 0.882 | 1.45 / 1.01 |
+| screenshot | **0.796** | 0.902 | 0.713 / 0.918 | 0.714 / 0.888 | 1.50 / 1.16 |
 
-The `hubble` row is the argument for the whole project in one line: the plain
-argmax verdict is a **coin flip** (accuracy 0.500) on this unseen source, but
-the uncertainty layer notices, abstains on 70% of it, and is **100% correct on
-the 30% it commits to**. A black-box detector would have returned confident
-nonsense.
+"Screenshot" crops 1 to 5% off each edge, resizes by 0.8 with bilinear
+filtering and saves as JPEG q80.
 
-The `retina` row is the honest counterweight: a fundus camera is far enough
-outside the calibration distribution that the conformal layer is fooled too,
-and coverage collapses to 0.667 against a 0.90 target. Conformal prediction
-guarantees coverage *given exchangeability between calibration and test*. A
-genuine domain shift violates that assumption, and no amount of conformal
-machinery repairs it. Averaged over sources the guarantee holds; conditional on
-a particular source it can fail badly. That gap between marginal and
-conditional validity is the main thing to keep in mind when reading any
-conformal result, including this one.
+![robustness](reports/genimage/robustness.png)
 
-![coverage](reports/conformal_coverage.png)
+- **Re-compression alone barely hurts ranking.** The source files are already
+  JPEG, so further JPEG passes change little (forensic 0.93 to 0.95, CLIP about
+  0.97). Resampling is what hurts the forensic features: downscaling and the
+  screenshot pipeline cut AUROC to about 0.79. CLIP loses 0.05 to 0.09.
+- **Coverage does not survive any of these with the clean calibration.** It
+  falls to 0.71 for both backends under the screenshot pipeline. The per-class
+  panel shows who pays: post-processed *real* photos get pushed toward "fake"
+  (real-class coverage 0.54 forensic, 0.62 CLIP), which in deployment means
+  accusing genuine photos. Downscaling breaks the other side for forensic
+  (fake coverage 0.56: shrunken fakes look real).
+- **Recalibration on matching data restores coverage, at a price.** Refitting
+  the calibrator and conformal quantiles on post-processed calibration images
+  brings coverage back to 0.88 to 0.92 in every condition. For the forensic
+  backend under resampling, the price is a mean set size of about 1.5: half the
+  images get "could be either". For CLIP it is much smaller (1.16 for the
+  screenshot pipeline). Recalibration buys back validity, not discrimination.
 
-The left panel shows both regimes averaged over 25 repeated splits. Under a
-random (exchangeable) split, empirical coverage sits at or above target
-everywhere. Under a group-wise split it also stays above target *on average* —
-but it pays for the shift with visibly wider prediction sets (right panel),
-i.e. more abstention, which is the correct way to spend the uncertainty budget.
+---
 
-**Confidence also ranks errors usefully.** Restricting to the most confident
-20% of images drops the error rate from 20% to about 8%:
+## Smoke test: the simulated corpus
 
-![risk-coverage](reports/risk_coverage.png)
+`dfdetect demo` still runs the whole pipeline on a bundled corpus of real camera
+patches (the photographs shipped with `scikit-image`) paired with **simulated**
+generator artefacts, evaluated leave-one-source-out over eight photographs. It
+needs no downloads and finishes in a couple of minutes, which makes it a useful
+check that the feature extractor, calibrator and conformal layer are wired up.
+It is not evidence about real generators: the forensic backend scores AUROC
+0.87 there, against 0.72 on the controlled real benchmark above. Its plots and
+JSON are written to `reports/` (`reliability.png`, `conformal_coverage.png`,
+`risk_coverage.png`, `spectra.png`, `demo_report.json`).
 
 ---
 
 ## Why these features
 
-The forensic backend uses no pretrained weights and no downloads — 76 features
+The forensic backend uses no pretrained weights and no downloads: 76 features
 computed with numpy/scipy, targeting the *physical* difference between a
 photograph and a render rather than its content:
 
 - **Azimuthally-averaged power spectrum** (24 radial bins + shape statistics).
   Up-sampling layers in GAN and diffusion decoders leave a signature in the
   high-frequency tail. Real captures decay along a fairly clean power law;
-  generated images are deficient, or show periodic checkerboard peaks. This is
-  the single strongest family here, and it is directly visible in the data:
+  generated images are deficient, or show periodic checkerboard peaks. The plot
+  below is from the simulated corpus:
 
   ![spectra](reports/spectra.png)
 
@@ -183,9 +272,9 @@ photograph and a render rather than its content:
 - **Local-contrast and clipping statistics.** Real photographs clip highlights
   far more often than generated ones do.
 
-A frozen deep backbone is usually stronger for *cross-generator* transfer, where
-low-level cues get wiped out by recompression and resizing. That path is
-implemented but optional:
+The benchmark shows the limits of this family: every one of these cues is
+scale-dependent, so they partly measure resolution, and resampling erases much
+of what is left. The frozen CLIP backbone is the stronger choice on real data:
 
 ```bash
 pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
@@ -205,33 +294,34 @@ reliability plot that lies, because in-sample probabilities are already
 over-confident in a way that does not reproduce out of sample. Reusing the
 calibration split for the conformal quantiles breaks the exchangeability the
 coverage guarantee rests on. `DeepfakeDetector.fit` enforces the separation
-rather than trusting the caller — omit `X_conf` and it halves the calibration
+rather than trusting the caller: omit `X_conf` and it halves the calibration
 set instead of silently reusing it.
 
 **Group-wise splitting by default.** `fake/stylegan2/...`, `fake/sdxl/...`,
-`real/ffhq/...` — subdirectories become group ids, and splits are made at the
+`real/ffhq/...`: subdirectories become group ids, and splits are made at the
 group level so the test set contains generators the model never trained on.
 Within-generator scores routinely exceed 0.99 AUROC and mean nothing.
 
 **Mondrian (class-conditional) conformal by default.** Split conformal
 guarantees coverage only *on average across classes*, which lets it silently
-under-cover the rare, hard class — exactly the fakes you care about — while
+under-cover the rare, hard class (exactly the fakes you care about) while
 over-covering the easy majority. Mondrian pins each class to the target
 separately. `tests/test_conformal.py` contains a simulation demonstrating the
 difference under asymmetric class difficulty.
 
-**Empty prediction sets are a feature.** When a sample is atypical for *both*
-classes, the honest output is not a guess but "I have never seen anything like
-this". That is the signal you want when a new generator appears.
+**Recalibration is separate from retraining.** `DeepfakeDetector.recalibrate`
+refits only the calibrator and conformal quantiles, so a deployment with a
+known post-processing pipeline can restore coverage from a few hundred labelled
+images without touching the classifier.
 
 **ECE is reported three ways with a bootstrap interval.** Equal-width binned ECE
 is positively biased and the bias grows as bins empty out, so equal-mass
 ("adaptive") ECE and top-label-confidence ECE are reported alongside it, plus
 the Murphy decomposition of the Brier score into reliability / resolution /
-uncertainty. One caveat is worth stating: because ECE is an average of absolute
-values, its percentile bootstrap interval can sit slightly *above* the point
-estimate for a well-calibrated model. That is the bias showing, not a bug — read
-the interval as "how much of this ECE is noise".
+uncertainty. Because ECE is an average of absolute values, its percentile
+bootstrap interval can sit slightly *above* the point estimate for a
+well-calibrated model. That is the bias showing, not a bug: read the interval
+as "how much of this ECE is noise".
 
 ---
 
@@ -245,34 +335,54 @@ src/dfdetect/
                      coverage and risk-coverage evaluation
   model.py           DeepfakeDetector: features -> LR -> calibrator -> conformal
   evaluate.py        metrics, leave-one-group-out protocol, plots, reports
+  robustness.py      JPEG / downscale / screenshot perturbations, resolution
+                     normalisation, evaluation before and after recalibration
   cli.py             demo / train / evaluate / predict / backends
   features/
     forensic.py      76 hand-crafted forensic features (numpy/scipy only)
     backbone.py      optional frozen ResNet-50 / CLIP embeddings
   data/
-    demo.py          bundled source-tagged corpus
+    demo.py          bundled source-tagged corpus (smoke test)
     synth.py         generator-artifact simulator
     loaders.py       real/ + fake/ folder datasets with group ids
-tests/               60 tests: calibration math, conformal coverage, pipeline
-scripts/             dataset download helper
+scripts/
+  prepare_genimage.py    lay out Unbiased Tiny GenImage for group-wise evaluation
+  benchmark_genimage.py  the benchmark above; writes reports/genimage/
+  download_data.py       other public corpora
+reports/genimage/    benchmark figures, tables.md and the full benchmark.json
+tests/               73 tests: calibration math, conformal coverage, pipeline,
+                     perturbations and recalibration
 ```
 
 ## Limitations
 
-- The bundled corpus is simulated artifacts and only eight source photographs.
-  Treat every number above as a pipeline check, not a benchmark result.
-- The forensic features are low-level and therefore fragile to aggressive
-  re-compression, resizing and screenshotting — the operations that social media
-  applies to everything. The CLIP backbone is the better starting point for that
-  setting.
+- **One dataset, one image domain.** Everything above is ImageNet-style object
+  photos against seven 2021-2023 generators, 800 images each. No faces, no
+  recent generators (SDXL, FLUX, current Midjourney), no in-the-wild images.
+- **The dataset leaks resolution.** Image size alone separates the classes
+  perfectly. The resolution control removes the size cue but introduces its own
+  resampling (most visibly the 2x upscale of BigGAN), so even the controlled
+  numbers are not free of preprocessing artefacts. The native numbers are
+  reported only to show how large the leak is.
+- **The forensic features do not generalise across generators.** Under the
+  control they reach 0.72 mean LOGO AUROC and chance on Stable Diffusion 1.5,
+  and resampling alone cuts them to about 0.79 even in-distribution. Use them
+  as a zero-download smoke test or as an auxiliary signal, not as the detector.
+- **The conformal guarantee is marginal and conditional on exchangeability, and
+  it fails on real shifts.** Coverage drops to 0.75 on an unseen generator
+  (native CLIP, Wukong) and to 0.71 after a screenshot pipeline. Recalibration
+  on matching data restores it, but only for shifts you know about and can
+  label. Treat a new generator or a new sharing platform as uncalibrated until
+  you have recalibrated on it.
+- **Empty prediction sets are not a reliable novelty detector** on this data;
+  they appear on familiar images too.
 - Only whole-image classification. No face detection, no localisation of the
   manipulated region, no video or temporal consistency.
-- The conformal guarantee is marginal, and conditional on exchangeability. The
-  `retina` fold above is a worked example of it failing; treat deployment on a
-  new generator as exactly that situation until you have recalibrated on it.
 
 ## References
 
+- Zhu et al., *GenImage: A Million-Scale Benchmark for Detecting AI-Generated
+  Image*, NeurIPS 2023 Datasets and Benchmarks.
 - Guo et al., *On Calibration of Modern Neural Networks*, ICML 2017.
 - Angelopoulos & Bates, *A Gentle Introduction to Conformal Prediction*, 2021.
 - Vovk, Gammerman & Shafer, *Algorithmic Learning in a Random World*, 2005.
