@@ -101,7 +101,7 @@ To find out, I ran seven rounds. In each one, a different maker is hidden from t
 
 ### The test had a hole in it
 
-Before trusting any score, I tried to cheat. I trained a small decision tree that saw only the width and height of each picture, never the picture itself. It got a perfect score, even on makers it had never seen.
+Before trusting any score, I tried to cheat. I trained a small decision tree that saw only the width and height of each picture, never the picture itself. It got a perfect score, even on makers it had never seen: AUROC 1.000 for all seven of them.
 
 The reason is simple. AI makers produce neat squares, like 512 by 512, while real photos come in all shapes. My detector is never told the size, but size leaves traces. A 128 by 128 square cut from a huge picture looks much smoother than one cut from a small picture.
 
