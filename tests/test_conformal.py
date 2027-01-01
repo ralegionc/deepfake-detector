@@ -240,3 +240,21 @@ def test_invalid_alpha_rejected():
     for bad in (0.0, 1.0, -0.1, 1.5):
         with pytest.raises(ValueError):
             SplitConformal(alpha=bad)
+
+
+def test_mondrian_warns_when_a_class_has_too_few_calibration_points():
+    import warnings
+
+    from dfdetect.conformal import MondrianConformal
+
+    rng = np.random.default_rng(0)
+    y = np.array([0] * 7 + [1] * 40)
+    p = np.clip(rng.normal(0.2 + 0.6 * y, 0.1), 0.01, 0.99)
+    with pytest.warns(UserWarning, match="only 7 calibration points for class 'real'"):
+        MondrianConformal(alpha=0.1).fit(p, y)
+
+    y = np.array([0] * 10 + [1] * 40)
+    p = np.clip(rng.normal(0.2 + 0.6 * y, 0.1), 0.01, 0.99)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        MondrianConformal(alpha=0.1).fit(p, y)

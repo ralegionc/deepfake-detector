@@ -32,7 +32,22 @@ import argparse
 import sys
 from pathlib import Path
 
-# name -> (hf repo id, split, image column, label column, mapping of label->class)
+# Datasets hosted on Kaggle rather than the Hugging Face Hub. This script does
+# not download them; --list prints the commands to use instead.
+KAGGLE_DATASETS = {
+    "genimage-tiny": {
+        "ref": "cartografia/unbiased-tiny-genimage",
+        "note": "Seven generators (ADM, BigGAN, GLIDE, Midjourney, SD 1.5, VQDM, "
+                "Wukong) + ImageNet reals, all JPEG q~96. The dataset used for the "
+                "benchmark in docs/TECHNICAL.md. Image size still gives the class "
+                "away; see the resolution control there.",
+        "next": "kaggle datasets download cartografia/unbiased-tiny-genimage -p data/utg_zip\n"
+                "      python scripts/prepare_genimage.py --zip "
+                "data/utg_zip/unbiased-tiny-genimage.zip --out data/genimage_tiny",
+    },
+}
+
+# Hugging Face datasets this script can download directly.
 DATASETS = {
     "artifact": {
         "repo": "nickmuchi/artifact-dataset-subset",
@@ -54,17 +69,27 @@ DATASETS = {
 
 
 def cmd_list() -> int:
-    print("Candidate public datasets:\n")
+    print("Candidate public datasets (download with --dataset NAME):\n")
     for k, v in DATASETS.items():
         print(f"  {k}")
         print(f"    repo: {v['repo']}")
         print(f"    {v['note']}\n")
+    print("On Kaggle (needs the kaggle CLI and an API token; not downloaded by this script):\n")
+    for k, v in KAGGLE_DATASETS.items():
+        print(f"  {k}")
+        print(f"    kaggle: {v['ref']}")
+        print(f"    {v['note']}")
+        print(f"    get it with:\n      {v['next']}\n")
     print("Check each dataset's licence and terms before use. Several deepfake")
     print("corpora restrict redistribution or require a signed agreement.")
     return 0
 
 
 def cmd_download(name: str, out: Path, limit: int | None) -> int:
+    if name in KAGGLE_DATASETS:
+        print(f"{name} is on Kaggle; this script does not fetch it. Run:\n"
+              f"      {KAGGLE_DATASETS[name]['next']}", file=sys.stderr)
+        return 2
     try:
         from datasets import load_dataset
     except ImportError:
@@ -123,7 +148,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true", help="show candidate datasets")
-    ap.add_argument("--dataset", default=None, choices=sorted(DATASETS))
+    ap.add_argument("--dataset", default=None,
+                    choices=sorted({**DATASETS, **KAGGLE_DATASETS}))
     ap.add_argument("--out", default="data/downloaded", type=Path)
     ap.add_argument("--limit", type=int, default=2000,
                     help="max images per class (None for everything)")

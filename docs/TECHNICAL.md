@@ -41,7 +41,7 @@ pip install -e .
 
 dfdetect demo            # smoke test: full pipeline on the bundled simulated corpus
 dfdetect backends        # which feature backends this environment supports
-pytest tests/ -q         # 73 tests, mostly checking the uncertainty math
+pytest tests/ -q         # 75 tests, mostly checking the uncertainty math
 ```
 
 To train on your own data:
@@ -352,9 +352,9 @@ src/dfdetect/
 scripts/
   prepare_genimage.py    lay out Unbiased Tiny GenImage for group-wise evaluation
   benchmark_genimage.py  the benchmark above; writes reports/genimage/
-  download_data.py       other public corpora
+  download_data.py       other public corpora (--list also shows the Kaggle set)
 reports/genimage/    benchmark figures, tables.md and the full benchmark.json
-tests/               73 tests: calibration math, conformal coverage, pipeline,
+tests/               75 tests: calibration math, conformal coverage, pipeline,
                      perturbations and recalibration
 ```
 

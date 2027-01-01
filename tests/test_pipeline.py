@@ -161,6 +161,10 @@ def test_detector_learns_something_above_chance(corpus, features):
     assert res["discrimination"]["auroc"] > 0.6
 
 
+# The module fixture is deliberately tiny, so halving its calibration split
+# leaves fewer than 10 points of one class and the conformal layer warns about
+# it. That warning has its own test in test_conformal.py; here it is noise.
+@pytest.mark.filterwarnings("ignore:only .* calibration points:UserWarning")
 def test_conformal_split_is_taken_from_cal_when_not_supplied(corpus, features):
     tr, cal, conf, te = split_indices(len(corpus), corpus.sources, seed=0)
     both = np.concatenate([cal, conf])

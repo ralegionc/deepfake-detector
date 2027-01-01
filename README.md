@@ -168,7 +168,7 @@ dfdetect train --backend clip --real-dir data/real --fake-dir data/fake --out my
 | `src/dfdetect/calibration.py` | Step 3: fixes the confidence |
 | `src/dfdetect/conformal.py` | Step 4: decides when to say "I don't know" |
 | `src/dfdetect/robustness.py` | The screenshot and shrinking tests |
-| `tests/` | 73 automatic checks. Run them with `pytest` |
+| `tests/` | 75 automatic checks. Run them with `pytest` |
 
 If you want to read the code, start with `model.py`. It's the shortest path through the whole idea.
 

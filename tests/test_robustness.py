@@ -191,3 +191,11 @@ def test_normalize_resolution_gives_fixed_square_for_any_input():
         out = normalize_resolution(_photo(size=size), 256, 95)
         assert out.shape == (256, 256, 3)
     assert apply_perturbation("normalized_256", [_photo()])[0].shape == (256, 256, 3)
+
+
+def test_download_data_lists_genimage_and_refuses_to_fetch_it(capsys):
+    dl = _load_script("download_data")
+    assert dl.cmd_list() == 0
+    assert "cartografia/unbiased-tiny-genimage" in capsys.readouterr().out
+    assert dl.cmd_download("genimage-tiny", Path("unused"), None) == 2
+    assert "prepare_genimage.py" in capsys.readouterr().err
